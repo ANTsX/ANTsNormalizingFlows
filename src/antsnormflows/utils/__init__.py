@@ -5,6 +5,7 @@ from . import (
     optim,
     pcf,
     preprocessing,
+    riemannian_pcf,
     splines,
 )
 
@@ -23,3 +24,11 @@ from .optim import (
 from .preprocessing import Logit, Jitter, Scale
 
 from .pcf import latent_stretch, pcf_penalty, pcf_penalty_from_latents
+
+from .riemannian_pcf import (
+    BijectiveSplineFlow,
+    factorize_pullback_metric,
+    pullback_metric,
+    riemannian_pcf_diagnostics,
+    riemannian_pcf_penalty,
+)
