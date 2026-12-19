@@ -16,11 +16,25 @@ try:
         ConditionalNormalizingFlow,
         ConvFlow1d,
     )
+    from .dynamics import (
+        CausalTCNEncoder,
+        LatentTransitionFlow,
+        TransitionContextEncoder,
+        combined_world_model_loss,
+        create_ema_copy,
+        jepa_predictive_loss,
+        predictive_manifold_log_prob,
+        predictive_surprise,
+        pullback_path_length,
+        stretch_weighted_path_length,
+        trajectory_straightness,
+        update_ema,
+    )
 except Exception as exc:
     warnings.warn(
         f"antsnormflows.core failed to import ({exc!r}); NormalizingFlow, "
         "MultiscaleFlow, ClassCondFlow, NormalizingFlowVAE, "
-        "ConditionalNormalizingFlow and ConvFlow1d will be unavailable (set to None)."
+        "ConditionalNormalizingFlow, ConvFlow1d and LatentTransitionFlow will be unavailable (set to None)."
     )
     NormalizingFlow = None
     MultiscaleFlow = None
@@ -28,9 +42,21 @@ except Exception as exc:
     NormalizingFlowVAE = None
     ConditionalNormalizingFlow = None
     ConvFlow1d = None
+    CausalTCNEncoder = None
+    LatentTransitionFlow = None
+    TransitionContextEncoder = None
+    combined_world_model_loss = None
+    create_ema_copy = None
+    jepa_predictive_loss = None
+    predictive_manifold_log_prob = None
+    predictive_surprise = None
+    pullback_path_length = None
+    stretch_weighted_path_length = None
+    trajectory_straightness = None
+    update_ema = None
 
 
-from . import flows, distributions, nets, sampling, utils  # optional; guard similarly if needed
+from . import distributions, dynamics, flows, nets, sampling, utils  # optional; guard similarly if needed
 
 __all__ = [
     "NormalizingFlow",
@@ -39,6 +65,19 @@ __all__ = [
     "NormalizingFlowVAE",
     "ConditionalNormalizingFlow",
     "ConvFlow1d",
+    "CausalTCNEncoder",
+    "TransitionContextEncoder",
+    "LatentTransitionFlow",
+    "jepa_predictive_loss",
+    "combined_world_model_loss",
+    "create_ema_copy",
+    "update_ema",
+    "predictive_manifold_log_prob",
+    "predictive_surprise",
+    "stretch_weighted_path_length",
+    "pullback_path_length",
+    "trajectory_straightness",
+    "dynamics",
     "flows",
     "distributions",
     "nets",
