@@ -79,6 +79,16 @@ and establish a full-precision baseline before using mixed precision.
 Data-dependent normalization layers such as ActNorm need a representative
 initial batch; retain their initialized buffers when saving a model.
 
+Regularizing the latent space
+-----------------------------
+
+Maximum likelihood determines the density but not the meaning of individual
+latent coordinates. To obtain coordinates that follow the principal
+manifolds of the data, add the principal component flow penalty to the
+objective; see :doc:`principal_component_flows`. The penalty requires a
+flow that processes the observations of a batch independently, so use
+ActNorm rather than BatchNorm in training mode.
+
 Resuming training
 -----------------
 

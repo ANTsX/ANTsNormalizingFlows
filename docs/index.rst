@@ -14,8 +14,12 @@ Start here
 
 Follow :doc:`installation`, then run :doc:`getting_started` to train a Real
 NVP model on synthetic data. The :doc:`training` guide explains objectives,
-tensor shapes, model conventions, and checkpointing. Browse :doc:`examples`
-for larger experiments and :doc:`api` for class and method details.
+tensor shapes, model conventions, and checkpointing.
+:doc:`principal_component_flows` shows how to regularize a flow so that its
+latent coordinates follow the principal manifolds of the data, and
+:doc:`latent_dynamics` shows how to model trajectories of latent states over
+time. Browse :doc:`examples` for larger experiments and :doc:`api` for class
+and method details.
 
 .. toctree::
    :maxdepth: 2
@@ -24,6 +28,8 @@ for larger experiments and :doc:`api` for class and method details.
    installation
    getting_started
    training
+   principal_component_flows
+   latent_dynamics
    examples
    api
    development
