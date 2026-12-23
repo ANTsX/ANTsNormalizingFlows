@@ -5,6 +5,7 @@ from . import (
     optim,
     pcf,
     preprocessing,
+    riemannian_dca,
     riemannian_pcf,
     splines,
 )
@@ -31,4 +32,15 @@ from .riemannian_pcf import (
     pullback_metric,
     riemannian_pcf_diagnostics,
     riemannian_pcf_penalty,
+)
+
+from .riemannian_dca import (
+    ExactConditionalGaussian,
+    contour_order_and_stretches,
+    contour_sensitivity_maps,
+    contour_traversal,
+    ipcf_pairwise_distances,
+    off_manifold_residual,
+    optimize_pullback_geodesic,
+    riemannian_frechet_mean,
 )
