@@ -419,23 +419,15 @@ def optimize_pullback_geodesic(
     ts = torch.linspace(0.0, 1.0, num_steps + 1, device=device, dtype=dtype).unsqueeze(-1)
     u_lerp = (1.0 - ts) * u_start.unsqueeze(0) + ts * u_end.unsqueeze(0)  # (K+1, d)
 
-    def _decode_nodes(u_nodes: torch.Tensor) -> torch.Tensor:
-        if decode_batch_size is None or decode_batch_size >= u_nodes.shape[0]:
-            return decoder(u_nodes).reshape(u_nodes.shape[0], -1)
-        chunks = []
-        for i0 in range(0, u_nodes.shape[0], decode_batch_size):
-            chunks.append(decoder(u_nodes[i0:i0 + decode_batch_size]).reshape(-1, 1))
-        # Reshape preserving exact flat dimension
+    def _decode_nodes_nograd(u_nodes: torch.Tensor) -> torch.Tensor:
+        bs = u_nodes.shape[0] if (decode_batch_size is None or decode_batch_size >= u_nodes.shape[0]) else int(decode_batch_size)
         flat_chunks = [
-            decoder(u_nodes[i0:i0 + decode_batch_size]).reshape(
-                min(decode_batch_size, u_nodes.shape[0] - i0), -1
-            )
-            for i0 in range(0, u_nodes.shape[0], decode_batch_size)
+            decoder(u_nodes[i0:i0 + bs]).reshape(min(bs, u_nodes.shape[0] - i0), -1)
+            for i0 in range(0, u_nodes.shape[0], bs)
         ]
         return torch.cat(flat_chunks, dim=0)
 
-    def _curve_stats(u_nodes: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        x_nodes = _decode_nodes(u_nodes)
+    def _curve_stats_from_x(x_nodes: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         diffs = x_nodes[1:] - x_nodes[:-1]
         seg_sq = (diffs * diffs).sum(dim=-1)
         energy = float(num_steps) * seg_sq.sum()
@@ -443,12 +435,17 @@ def optimize_pullback_geodesic(
         return energy, length
 
     with torch.no_grad():
-        lerp_energy, lerp_length = _curve_stats(u_lerp)
+        x_lerp = _decode_nodes_nograd(u_lerp)
+        lerp_energy, lerp_length = _curve_stats_from_x(x_lerp)
+        x_start = x_lerp[:1]
+        x_end = x_lerp[-1:]
 
     interior = nn.Parameter(u_lerp[1:-1].clone())
     opt = torch.optim.Adam([interior], lr=lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, num_iters), eta_min=lr * 0.05)
     R_dev = R.to(device=device, dtype=dtype) if R is not None else None
+    n_int = interior.shape[0]
+    bs_int = n_int if (decode_batch_size is None or decode_batch_size >= n_int) else max(1, int(decode_batch_size))
 
     best_energy = float(lerp_energy.item())
     best_u = u_lerp.clone()
@@ -456,25 +453,42 @@ def optimize_pullback_geodesic(
 
     for _ in range(num_iters):
         opt.zero_grad()
-        u_path = torch.cat([u_start.unsqueeze(0), interior, u_end.unsqueeze(0)], dim=0)
-        energy, _ = _curve_stats(u_path)
-        loss = energy
-        if density_weight > 0.0 and flow is not None:
-            u_int = interior @ R_dev.T if R_dev is not None else interior
-            lp = flow.log_prob(u_int)
-            loss = loss + float(density_weight) * (-lp.mean())
-        loss.backward()
-        opt.step()
-        sched.step()
 
-        cur_e = float(energy.detach().item())
+        # Memory-efficient exact gradient accumulation:
+        # E = K * sum_{j=0}^{K-1} ||x_{j+1} - x_j||^2  ==>  dE/dx_i = 2K * (2 x_i - x_{i-1} - x_{i+1})
+        # Accumulating VJP chunk-by-chunk over interior nodes keeps only bs_int decoder graphs alive at once.
+        with torch.no_grad():
+            x_int = _decode_nodes_nograd(interior)
+            x_nodes = torch.cat([x_start, x_int, x_end], dim=0)
+            energy, _ = _curve_stats_from_x(x_nodes)
+            grad_x_int = (2.0 * float(num_steps)) * (2.0 * x_nodes[1:-1] - x_nodes[:-2] - x_nodes[2:])
+
+        cur_e = float(energy.item())
         history.append(cur_e)
         if cur_e < best_energy:
             best_energy = cur_e
-            best_u = u_path.detach().clone()
+            best_u = torch.cat([u_start.unsqueeze(0), interior.detach().clone(), u_end.unsqueeze(0)], dim=0)
+
+        for i0 in range(0, n_int, bs_int):
+            i1 = min(i0 + bs_int, n_int)
+            x_chunk = decoder(interior[i0:i1]).reshape(i1 - i0, -1)
+            x_chunk.backward(grad_x_int[i0:i1])
+
+        if density_weight > 0.0 and flow is not None:
+            u_int = interior @ R_dev.T if R_dev is not None else interior
+            lp = flow.log_prob(u_int)
+            loss_dens = float(density_weight) * (-lp.mean())
+            loss_dens.backward()
+
+        opt.step()
+        sched.step()
 
     with torch.no_grad():
-        geo_energy, geo_length = _curve_stats(best_u)
+        final_u = torch.cat([u_start.unsqueeze(0), interior.detach().clone(), u_end.unsqueeze(0)], dim=0)
+        final_e, _ = _curve_stats_from_x(_decode_nodes_nograd(final_u))
+        if float(final_e.item()) < best_energy:
+            best_u = final_u
+        geo_energy, geo_length = _curve_stats_from_x(_decode_nodes_nograd(best_u))
 
     return {
         "u_path": best_u,
