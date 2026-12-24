@@ -29,6 +29,9 @@ from .pcf import latent_stretch, pcf_penalty, pcf_penalty_from_latents
 from .riemannian_pcf import (
     BijectiveSplineFlow,
     factorize_pullback_metric,
+    fit_block_copula_correlation,
+    fit_multiview_copula_stage2,
+    joint_gaussian_copula_log_prob,
     pullback_metric,
     riemannian_pcf_diagnostics,
     riemannian_pcf_penalty,

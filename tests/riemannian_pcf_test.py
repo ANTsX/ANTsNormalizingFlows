@@ -12,6 +12,9 @@ from antsnormflows.nets import MLP
 from antsnormflows.utils import (
     BijectiveSplineFlow,
     factorize_pullback_metric,
+    fit_block_copula_correlation,
+    fit_multiview_copula_stage2,
+    joint_gaussian_copula_log_prob,
     pullback_metric,
     riemannian_pcf_diagnostics,
     riemannian_pcf_penalty,
@@ -151,6 +154,78 @@ class RiemannianPCFTest(unittest.TestCase):
         loss = (-lp + 2.0 * ni).mean()
         loss.backward()
         assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in nf.parameters())
+
+    def test_block_copula_correlation_2view_and_3view_properties(self):
+        rng = np.random.default_rng(7)
+        shared = rng.standard_normal((200, 3))
+        z1 = np.hstack([shared, rng.standard_normal((200, 1))])              # d1 = 4
+        z2 = np.hstack([0.8 * shared + 0.3 * rng.standard_normal((200, 3)),
+                        rng.standard_normal((200, 2))])                     # d2 = 5
+        z3 = 0.6 * shared + 0.5 * rng.standard_normal((200, 3))             # d3 = 3
+
+        C, C_inv, ld_C, rho = fit_block_copula_correlation([z1, z2, z3], gamma=0.9)
+        assert C.shape == (12, 12) and C_inv.shape == (12, 12)
+        assert 0.0 <= rho <= 1.0
+        # Exact identity diagonal blocks
+        assert_close(torch.from_numpy(C[:4, :4]), torch.eye(4), rtol=1e-4, atol=1e-4)
+        assert_close(torch.from_numpy(C[4:9, 4:9]), torch.eye(5), rtol=1e-4, atol=1e-4)
+        assert_close(torch.from_numpy(C[9:, 9:]), torch.eye(3), rtol=1e-4, atol=1e-4)
+        # Strict SPD with eigenvalue floor >= 1 - gamma (up to float32 tol)
+        eigvals = np.linalg.eigvalsh(C)
+        assert eigvals.min() >= 0.095
+        # Inverse and logdet consistency
+        assert_close(torch.from_numpy(C @ C_inv), torch.eye(12), rtol=1e-3, atol=1e-3)
+        assert abs(ld_C - float(np.linalg.slogdet(C)[1])) < 1e-3
+
+        # Masked single-view evaluation reduces identically to N(0, I_{d_v})
+        zt = [torch.from_numpy(z1[:6]).float(), torch.from_numpy(z2[:6]).float(), torch.from_numpy(z3[:6]).float()]
+        Ct = torch.from_numpy(C)
+        mask = torch.tensor([
+            [True, False, False],
+            [False, True, False],
+            [False, False, True],
+            [True, True, True],
+            [True, False, True],
+            [True, True, False],
+        ])
+        lp_masked = joint_gaussian_copula_log_prob(zt, Ct, mask=mask)
+        lp_full = joint_gaussian_copula_log_prob(zt, Ct)
+        assert_close(lp_masked[3], lp_full[3], rtol=1e-4, atol=1e-4)
+        # Check exact single-view standard normal marginal for row 0 (view 0 only)
+        lp_v0_expected = -0.5 * (zt[0][0].pow(2) + np.log(2.0 * np.pi)).sum()
+        assert_close(lp_masked[0], lp_v0_expected, rtol=1e-4, atol=1e-4)
+
+    def test_fit_multiview_copula_stage2_3view_and_partial_mask(self):
+        dims = [3, 4, 3]
+        N_tr, N_va = 32, 12
+        flows = [BijectiveSplineFlow(dim=d, num_layers=2, hidden=12, num_bins=4, seed=10 + i) for i, d in enumerate(dims)]
+        base = torch.randn(N_tr, 3)
+        u_tr = [base + 0.2 * torch.randn(N_tr, 3),
+                torch.cat([base, torch.randn(N_tr, 1)], dim=1) + 0.2 * torch.randn(N_tr, 4),
+                -0.7 * base + 0.3 * torch.randn(N_tr, 3)]
+        base_va = torch.randn(N_va, 3)
+        u_va = [base_va + 0.2 * torch.randn(N_va, 3),
+                torch.cat([base_va, torch.randn(N_va, 1)], dim=1) + 0.2 * torch.randn(N_va, 4),
+                -0.7 * base_va + 0.3 * torch.randn(N_va, 3)]
+        Ainv_tr = [torch.eye(d).unsqueeze(0).expand(N_tr, d, d).contiguous() for d in dims]
+        Ainv_va = [torch.eye(d).unsqueeze(0).expand(N_va, d, d).contiguous() for d in dims]
+        ldM_tr = [torch.zeros(N_tr) for _ in dims]
+        ldM_va = [torch.zeros(N_va) for _ in dims]
+        # Partially paired mask (last 4 training rows missing one view)
+        tr_mask = torch.ones(N_tr, 3, dtype=torch.bool)
+        tr_mask[-4:-2, 1] = False
+        tr_mask[-2:, 2] = False
+
+        res = fit_multiview_copula_stage2(
+            flows, u_tr, Ainv_tr, ldM_tr, u_va, Ainv_va, ldM_va,
+            alpha=2.0, gamma=0.9, epochs=8, batch_size=16, lr=1e-3,
+            warmup_epochs=3, copula_start_epoch=2, copula_update_every=2,
+            train_mask=tr_mask, device="cpu", verbose=False,
+        )
+        assert res["C_joint"].shape == (10, 10)
+        assert np.isfinite(res["val_joint_log_pM_per_dim"])
+        assert res["val_neg_I_hat_per_dim"] >= -1e-5
+        assert res["best_ep"] >= 3
 
 
 if __name__ == "__main__":
