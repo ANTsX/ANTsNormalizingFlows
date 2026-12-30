@@ -390,7 +390,7 @@ class BijectiveDiffeomorphicFlow(nn.Module):
         (default ``4``).
       hidden_dims: Hidden layer widths of each :class:`SmoothVelocityMLP`
         (default ``(48, 48)``).
-      num_steps: Fixed ODE integration steps ``T`` per block (default ``8``).
+      num_steps: Fixed ODE integration steps ``T`` per block (default ``4``).
       integrator: ODE solver: ``"rk4"`` (default), ``"midpoint"``, or ``"euler"``.
       activation: Smooth activation name: ``"tanh"`` (default), ``"silu"``,
         ``"gelu"``, or ``"softplus"``.
@@ -406,7 +406,7 @@ class BijectiveDiffeomorphicFlow(nn.Module):
         dim: int,
         num_blocks: int = 4,
         hidden_dims: Sequence[int] = (48, 48),
-        num_steps: int = 8,
+        num_steps: int = 4,
         integrator: str = "rk4",
         activation: str = "tanh",
         use_actnorm: bool = True,
