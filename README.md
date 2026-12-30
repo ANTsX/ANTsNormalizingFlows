@@ -8,7 +8,7 @@
 
 ### Normalizing flows with PyTorch, powered by ANTsX
 
-Density estimation · Generative modeling · Conditional flows · 1-D, 2-D & 3-D Glow · Principal component flows · Latent dynamics
+Density estimation · Generative modeling · Conditional flows · 1-D, 2-D & 3-D Glow · Diffeomorphic flows · Principal component flows · Latent dynamics
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![PyTorch](https://img.shields.io/badge/Framework-PyTorch-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
@@ -29,7 +29,8 @@ The package builds on [normflows](https://github.com/VincentStimper/normalizing-
 
 | Area | Capabilities | Start here |
 | --- | --- | --- |
-| **Vector density models** | Real NVP, affine autoregressive flows, neural spline flows, planar, radial, and residual transformations | [Training tutorial](https://antsnormalizingflows.readthedocs.io/en/latest/getting_started.html) |
+| **Vector density models** | Real NVP, affine autoregressive flows, neural spline flows, planar, radial, residual, and diffeomorphic transformations | [Training tutorial](https://antsnormalizingflows.readthedocs.io/en/latest/getting_started.html) |
+| **Diffeomorphic flows** | Smooth ODE-based stationary and non-stationary velocity blocks (`rk4`, `midpoint`, `euler`), exact or Hutchinson `log_det`, L2/H1 geodesic energy and inverse-consistency regularizers, `BijectiveDiffeomorphicFlow` | [Diffeomorphic flows](#diffeomorphic-flows) |
 | **Signals & periodic data** | 1-D coupling and Glow blocks, circular padding, circular spline flows | [1-D convolutional example](examples/conv_flow_1d.ipynb) |
 | **Images & volumes** | 2-D and 3-D Glow blocks, multiscale models, per-axis squeezing, spatial/temporal kernels | [3-D Glow](examples/glow_3d.ipynb) · [Factorized 3-D Glow](examples/factorized_glow_3d.ipynb) |
 | **Conditional modeling** | Context-conditioned affine and spline models, class-conditional multiscale flows | [Example guide](examples/README.md) |
@@ -150,7 +151,7 @@ order = stretch[0].mean(dim=0).argsort(descending=True)  # principal ordering of
 - **Ordering latent axes.** Latent variances are close to 1 after training and carry no ordering. `latent_stretch` estimates the image-space stretch of every latent coordinate with Rademacher (Hutchinson) probes, and ranking coordinates by their mean stretch gives the flow's principal ordering.
 - **Batch independence.** The estimators assume that samples are processed independently, so layers that use batch statistics in training mode (`BatchNorm`) are rejected. Use `ActNorm` or put those layers in evaluation mode.
 
-**Injective (Riemannian) PCF.** For data on a lower-dimensional manifold learned by a frozen, smooth decoder `f: R^d -> R^D`, `nf.utils` provides the exact two-stage injective formulation. `pullback_metric` computes `M(u) = J_f(u)^T J_f(u)`, `factorize_pullback_metric` factors it, and `riemannian_pcf_penalty` returns the exact manifold log-likelihood and orthogonality penalty for a bijective flow on the bottleneck coordinates `u`, without Monte Carlo variance. `BijectiveSplineFlow` is a rational-quadratic spline flow compatible with the `torch.func` transforms these functions use.
+**Injective (Riemannian) PCF.** For data on a lower-dimensional manifold learned by a frozen, smooth decoder `f: R^d -> R^D`, `nf.utils` provides the exact two-stage injective formulation. `pullback_metric` computes `M(u) = J_f(u)^T J_f(u)`, `factorize_pullback_metric` factors it, and `riemannian_pcf_penalty` returns the exact manifold log-likelihood and orthogonality penalty for a bijective flow on the bottleneck coordinates `u`, without Monte Carlo variance. `BijectiveSplineFlow` (rational-quadratic splines) and `BijectiveDiffeomorphicFlow` (globally smooth C∞ diffeomorphic ODE blocks) are both compatible with the `torch.func` transforms these functions use.
 
 ```python
 # decoder: frozen map R^d -> R^D; u: (N, d) bottleneck coordinates
@@ -164,6 +165,35 @@ loss = (-log_pM + 0.1 * neg_I_hat).mean() / d
 ```
 
 `riemannian_pcf_diagnostics` reports the encoder and decoder orthogonality measures and the ambient contour stretches of a trained flow.
+
+## Diffeomorphic flows
+
+Inspired by Deep Diffeomorphic Normalizing Flows ([Salman et al., 2018](https://arxiv.org/abs/1810.03256)) and LDDMM, `DiffeomorphicFlow` parameterizes an invertible transformation as the exponential map `Exp(v)` of a smooth neural velocity field integrated over `t in [0, 1]`, with inversion given by integrating `-v`. `NonStationaryDiffeomorphicFlow` composes `K` independent velocity blocks, and `SmoothVelocityMLP` provides C∞ (`tanh`, `silu`, `gelu`, `softplus`) unconditional or context-conditioned velocity fields initialized at the identity.
+
+```python
+import torch
+import antsnormflows as nf
+
+base = nf.distributions.base.DiagGaussian(4)
+flow_block = nf.flows.NonStationaryDiffeomorphicFlow(
+    dim=4, num_blocks=4, hidden_dims=(32, 32), num_steps=8, integrator="rk4"
+)
+model = nf.NormalizingFlow(base, [flow_block])
+optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+
+x = torch.randn(64, 4)
+optimizer.zero_grad(set_to_none=True)
+nll = model.forward_kld(x)
+geo = nf.utils.geodesic_energy(model, x, jacobian_weight=0.05).mean()
+ic = nf.utils.inverse_consistency_penalty(model, x, squared=True).mean()
+loss = nll + 0.01 * geo + 0.01 * ic
+loss.backward()
+optimizer.step()
+```
+
+- **Integrators and `log_det`.** `DiffeomorphicFlow` defaults to 4th-order Runge-Kutta (`rk4`) and also supports `midpoint` and `euler`. With `log_det_method="auto"`, it computes exact `torch.func` Jacobians/traces for `d <= 32` (`exact_max_dim`) and switches to Hutchinson trace estimation for higher dimensions; `taylor1` and the corrected second-order Mercator expansion `taylor2` are also available for `euler`.
+- **Geometric regularizers.** `nf.utils.geodesic_energy` penalizes L2 velocity kinetic energy along the flow trajectory and optionally adds an H1 Jacobian-Frobenius smoothness term (`jacobian_weight > 0`). `nf.utils.inverse_consistency_penalty` penalizes round-trip error, and `nf.utils.diffeomorphic_diagnostics` summarizes both.
+- **Riemannian PCF & DCA drop-in.** `nf.utils.BijectiveDiffeomorphicFlow` implements the same `inverse_and_log_det` / `forward_and_log_det` / `init_actnorm` interface as `BijectiveSplineFlow` with global C∞ smoothness for `riemannian_pcf_penalty`, `riemannian_pcf_diagnostics`, and `riemannian_dca` operations such as `optimize_pullback_geodesic`.
 
 ## Latent dynamics
 

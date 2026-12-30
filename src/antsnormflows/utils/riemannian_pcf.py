@@ -368,6 +368,120 @@ class BijectiveSplineFlow(nn.Module):
         return self.log_prob_z(z) + ld
 
 
+class BijectiveDiffeomorphicFlow(nn.Module):
+    """Smooth C^infinity diffeomorphic flow on R^d with fixed N(0, I_d) prior.
+
+    Drop-in alternative to :class:`BijectiveSplineFlow` for exact Riemannian
+    iPCF and Deep Computational Anatomy (``riemannian_pcf``, ``riemannian_dca``):
+      - ``inverse_and_log_det(u)`` maps bottleneck ``u -> (z, log|det dz/du|)``
+      - ``forward_and_log_det(z)`` maps latent ``z -> (u, log|det du/dz|)``
+      - ``log_prob(u)`` returns ``log p_U(u)`` under the fixed unit Gaussian prior
+      - ``init_actnorm(u_train)`` initializes ActNorm layers from training codes
+
+    Unlike rational-quadratic splines (which are C^1 at knot boundaries), this
+    flow composes smooth ODE velocity blocks (``DiffeomorphicFlow``) with
+    ``tanh`` / ``silu`` / ``gelu`` / ``softplus`` nonlinearities, yielding a
+    globally C^infinity map that is fully compatible with
+    ``torch.func.vmap(torch.func.jacrev(...))``.
+
+    Args:
+      dim: Bottleneck / latent dimensionality ``d``.
+      num_blocks: Number of non-stationary diffeomorphic velocity blocks ``K``
+        (default ``4``).
+      hidden_dims: Hidden layer widths of each :class:`SmoothVelocityMLP`
+        (default ``(48, 48)``).
+      num_steps: Fixed ODE integration steps ``T`` per block (default ``8``).
+      integrator: ODE solver: ``"rk4"`` (default), ``"midpoint"``, or ``"euler"``.
+      activation: Smooth activation name: ``"tanh"`` (default), ``"silu"``,
+        ``"gelu"``, or ``"softplus"``.
+      use_actnorm: Interleave data-initializable 1-D ActNorm layers (default ``True``).
+      log_det_method: Passed to :class:`DiffeomorphicFlow` (default ``"auto"``).
+      num_probes: Hutchinson probes when ``d > exact_max_dim`` (default ``1``).
+      exact_max_dim: Feature dimension cutoff for exact trace/slogdet (default ``32``).
+      init_zeros: Initialize each velocity block at the identity (default ``True``).
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        num_blocks: int = 4,
+        hidden_dims: Sequence[int] = (48, 48),
+        num_steps: int = 8,
+        integrator: str = "rk4",
+        activation: str = "tanh",
+        use_actnorm: bool = True,
+        log_det_method: str = "auto",
+        num_probes: int = 1,
+        exact_max_dim: int = 32,
+        init_zeros: bool = True,
+    ):
+        super().__init__()
+        if num_blocks < 1:
+            raise ValueError(f"BijectiveDiffeomorphicFlow: num_blocks must be >= 1, got {num_blocks}.")
+        from ..flows.diffeomorphic import DiffeomorphicFlow, SmoothVelocityMLP
+
+        self.dim = int(dim)
+        self.num_blocks = int(num_blocks)
+        layers: List[nn.Module] = []
+        for _ in range(num_blocks):
+            if use_actnorm:
+                layers.append(_ActNorm1d(self.dim))
+            vel_net = SmoothVelocityMLP(
+                dim=self.dim,
+                hidden_dims=hidden_dims,
+                context_dim=0,
+                activation=activation,
+                init_zeros=init_zeros,
+            )
+            layers.append(
+                DiffeomorphicFlow(
+                    velocity_net=vel_net,
+                    num_steps=num_steps,
+                    integrator=integrator,
+                    log_det_method=log_det_method,
+                    num_probes=num_probes,
+                    exact_max_dim=exact_max_dim,
+                )
+            )
+        if use_actnorm:
+            layers.append(_ActNorm1d(self.dim))
+        self.layers = nn.ModuleList(layers)
+
+    @torch.no_grad()
+    def init_actnorm(self, u_train: torch.Tensor) -> None:
+        """Data-dependent ActNorm initialization from a batch of training codes."""
+        h = u_train
+        for layer in self.layers:
+            if isinstance(layer, _ActNorm1d):
+                layer.init_from_data(h)
+            h, _ = layer.inverse(h)
+
+    def inverse_and_log_det(self, u: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Encode u -> (z, log|det dz/du|)."""
+        h = u
+        total_ld = torch.zeros(u.shape[:-1], dtype=u.dtype, device=u.device)
+        for layer in self.layers:
+            h, ld = layer.inverse(h)
+            total_ld = total_ld + ld
+        return h, total_ld
+
+    def forward_and_log_det(self, z: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Decode z -> (u, log|det du/dz|)."""
+        h = z
+        total_ld = torch.zeros(z.shape[:-1], dtype=z.dtype, device=z.device)
+        for layer in reversed(self.layers):
+            h, ld = layer.forward(h)
+            total_ld = total_ld + ld
+        return h, total_ld
+
+    def log_prob_z(self, z: torch.Tensor) -> torch.Tensor:
+        return -0.5 * (z * z + math.log(2.0 * math.pi)).sum(dim=-1)
+
+    def log_prob(self, u: torch.Tensor) -> torch.Tensor:
+        z, ld = self.inverse_and_log_det(u)
+        return self.log_prob_z(z) + ld
+
+
 # ---------------------------------------------------------------------------
 # 3. Exact Riemannian PCF penalty and diagnostics (Table 1 & Fig. 6a)
 # ---------------------------------------------------------------------------
