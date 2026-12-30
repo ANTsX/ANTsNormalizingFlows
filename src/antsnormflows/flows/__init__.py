@@ -22,6 +22,11 @@ from .affine.autoregressive import MaskedAffineAutoregressive
 from .normalization import BatchNorm, ActNorm
 
 from .residual import Residual
+from .diffeomorphic import (
+    SmoothVelocityMLP,
+    DiffeomorphicFlow,
+    NonStationaryDiffeomorphicFlow,
+)
 
 from . import neural_spline
 from .neural_spline import (
@@ -35,6 +40,7 @@ from .stochastic import MetropolisHastings, HamiltonianMonteCarlo
 
 from . import (
     base,
+    diffeomorphic,
     mixing,
     normalization,
     periodic,

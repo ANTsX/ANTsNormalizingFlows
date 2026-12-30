@@ -1,4 +1,5 @@
 from . import (
+    diffeomorphic,
     eval,
     masks,
     nn,
@@ -26,7 +27,14 @@ from .preprocessing import Logit, Jitter, Scale
 
 from .pcf import latent_stretch, pcf_penalty, pcf_penalty_from_latents
 
+from .diffeomorphic import (
+    diffeomorphic_diagnostics,
+    geodesic_energy,
+    inverse_consistency_penalty,
+)
+
 from .riemannian_pcf import (
+    BijectiveDiffeomorphicFlow,
     BijectiveSplineFlow,
     factorize_pullback_metric,
     fit_block_copula_correlation,
