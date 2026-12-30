@@ -165,6 +165,17 @@ def geodesic_energy(
 def _apply_encode(
     model: nn.Module, x: torch.Tensor, context: Optional[torch.Tensor]
 ) -> torch.Tensor:
+    if hasattr(model, "inverse_only"):
+        return model.inverse_only(x) if context is None else model.inverse_only(x, context=context)
+    if hasattr(model, "flows") and isinstance(model.flows, nn.ModuleList):
+        state = x
+        for flow in reversed(model.flows):
+            if hasattr(flow, "inverse_only"):
+                state = flow.inverse_only(state) if context is None else flow.inverse_only(state, context=context)
+            else:
+                out = flow.inverse(state) if context is None else flow.inverse(state, context=context)
+                state = out[0] if isinstance(out, tuple) else out
+        return state
     if hasattr(model, "inverse_and_log_det"):
         out = (
             model.inverse_and_log_det(x)
@@ -179,6 +190,17 @@ def _apply_encode(
 def _apply_decode(
     model: nn.Module, z: torch.Tensor, context: Optional[torch.Tensor]
 ) -> torch.Tensor:
+    if hasattr(model, "forward_only"):
+        return model.forward_only(z) if context is None else model.forward_only(z, context=context)
+    if hasattr(model, "flows") and isinstance(model.flows, nn.ModuleList):
+        state = z
+        for flow in model.flows:
+            if hasattr(flow, "forward_only"):
+                state = flow.forward_only(state) if context is None else flow.forward_only(state, context=context)
+            else:
+                out = flow(state) if context is None else flow(state, context=context)
+                state = out[0] if isinstance(out, tuple) else out
+        return state
     if hasattr(model, "forward_and_log_det"):
         out = (
             model.forward_and_log_det(z)

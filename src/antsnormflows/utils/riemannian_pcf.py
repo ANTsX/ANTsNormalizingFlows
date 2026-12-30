@@ -454,7 +454,36 @@ class BijectiveDiffeomorphicFlow(nn.Module):
         for layer in self.layers:
             if isinstance(layer, _ActNorm1d):
                 layer.init_from_data(h)
-            h, _ = layer.inverse(h)
+            if hasattr(layer, "inverse_only"):
+                h = layer.inverse_only(h)
+            else:
+                h, _ = layer.inverse(h)
+
+    def inverse_only(self, u: torch.Tensor) -> torch.Tensor:
+        """Encode ``u -> z`` without per-step Jacobian trace computation.
+
+        Used by :func:`riemannian_pcf_penalty` and :func:`riemannian_pcf_diagnostics`
+        so that ``vmap(jacrev(inverse_only))`` computes the exact Jacobian ``G_h``
+        and ``slogdet(G_h)`` in a single pass instead of running nested ``jacrev``
+        inside every ODE substep.
+        """
+        h = u
+        for layer in self.layers:
+            if hasattr(layer, "inverse_only"):
+                h = layer.inverse_only(h)
+            else:
+                h, _ = layer.inverse(h)
+        return h
+
+    def forward_only(self, z: torch.Tensor) -> torch.Tensor:
+        """Decode ``z -> u`` without per-step Jacobian trace computation."""
+        h = z
+        for layer in reversed(self.layers):
+            if hasattr(layer, "forward_only"):
+                h = layer.forward_only(h)
+            else:
+                h, _ = layer.forward(h)
+        return h
 
     def inverse_and_log_det(self, u: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Encode u -> (z, log|det dz/du|)."""
@@ -491,7 +520,26 @@ def _encoder_jacobian_batched(flow: nn.Module, u: torch.Tensor) -> Tuple[torch.T
 
     Uses fast vmap(jacrev) when supported by the flow; falls back cleanly to
     exact per-row autograd.grad for arbitrary NormalizingFlow modules.
+
+    When the flow exposes ``inverse_only`` (e.g. :class:`BijectiveDiffeomorphicFlow`),
+    computes ``G_h = jacrev(inverse_only)`` directly and derives the exact
+    ``log|det G_h|`` via ``torch.linalg.slogdet(G_h)`` — avoiding redundant
+    nested ``jacrev`` trace evaluations inside every ODE substep while giving
+    machine-exact consistency between ``G_h`` and ``log_det``.
     """
+    from ..flows.base import stable_fp_dtype
+
+    if hasattr(flow, "inverse_only"):
+        try:
+            def single_enc_only(ui):
+                zi = flow.inverse_only(ui)
+                return zi, zi
+            G_h, z = vmap(jacrev(single_enc_only, has_aux=True))(u)
+            _, ld = torch.linalg.slogdet(G_h.to(stable_fp_dtype(G_h)))
+            return G_h, z, ld.to(u.dtype)
+        except Exception:
+            pass
+
     try:
         def single_enc(ui):
             zi, ldi = flow.inverse_and_log_det(ui)
