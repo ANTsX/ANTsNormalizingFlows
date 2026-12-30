@@ -47,7 +47,10 @@ def _decode_from_z(
     R: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Decode latent coordinates ``z`` through ``g(R^T h^{-1}(z))``."""
-    u_rot, _ = flow.forward_and_log_det(z)
+    if hasattr(flow, "forward_only"):
+        u_rot = flow.forward_only(z)
+    else:
+        u_rot, _ = flow.forward_and_log_det(z)
     if R is not None:
         u = u_rot @ R.to(device=z.device, dtype=z.dtype)
     else:

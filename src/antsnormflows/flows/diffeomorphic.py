@@ -412,6 +412,44 @@ class DiffeomorphicFlow(Flow):
 
         return state, log_det.to(z.dtype)
 
+    def _integrate_state_only(
+        self,
+        z: torch.Tensor,
+        sign: float,
+        context: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """Integrate only the state ``z`` without computing Jacobian traces."""
+        h = sign / float(self.num_steps)
+        state = z
+        if self.integrator == "euler":
+            for _ in range(self.num_steps):
+                state = state + h * _call_velocity(self.velocity_net, state, context)
+        elif self.integrator == "midpoint":
+            for _ in range(self.num_steps):
+                k1 = _call_velocity(self.velocity_net, state, context)
+                k2 = _call_velocity(self.velocity_net, state + (0.5 * h) * k1, context)
+                state = state + h * k2
+        else:  # rk4
+            for _ in range(self.num_steps):
+                k1 = _call_velocity(self.velocity_net, state, context)
+                k2 = _call_velocity(self.velocity_net, state + (0.5 * h) * k1, context)
+                k3 = _call_velocity(self.velocity_net, state + (0.5 * h) * k2, context)
+                k4 = _call_velocity(self.velocity_net, state + h * k3, context)
+                state = state + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        return state
+
+    def forward_only(
+        self, z: torch.Tensor, context: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        """Integrate ``dz/dt = +v(z)`` over ``t in [0, 1]`` without computing ``log_det``."""
+        return self._integrate_state_only(z, sign=1.0, context=context)
+
+    def inverse_only(
+        self, z: torch.Tensor, context: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        """Integrate ``dz/dt = -v(z)`` over ``t in [0, 1]`` without computing ``log_det``."""
+        return self._integrate_state_only(z, sign=-1.0, context=context)
+
     def forward(
         self, z: torch.Tensor, context: Optional[torch.Tensor] = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -606,6 +644,22 @@ class NonStationaryDiffeomorphicFlow(Composite):
             outputs, logabsdet = func(outputs, context=context)
             total_logabsdet = total_logabsdet + logabsdet.to(accum_dtype)
         return outputs, total_logabsdet.to(inputs.dtype)
+
+    def forward_only(
+        self, inputs: torch.Tensor, context: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        outputs = inputs
+        for flow in self._flows:
+            outputs = flow.forward_only(outputs, context=context)
+        return outputs
+
+    def inverse_only(
+        self, inputs: torch.Tensor, context: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        outputs = inputs
+        for flow in reversed(self._flows):
+            outputs = flow.inverse_only(outputs, context=context)
+        return outputs
 
     def forward(
         self, inputs: torch.Tensor, context: Optional[torch.Tensor] = None

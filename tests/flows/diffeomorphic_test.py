@@ -284,15 +284,23 @@ class DiffeomorphicFlowTest(FlowTest):
         flow.init_actnorm(u)
         flow.eval()
 
-        # 1. Verify fast vmap(jacrev) works directly (no fallback needed!)
-        def single_enc(ui):
-            zi, ldi = flow.inverse_and_log_det(ui)
-            return zi, (zi, ldi)
+        # 1. Verify fast vmap(jacrev) works directly via inverse_only + slogdet
+        z_only = flow.inverse_only(u)
+        z_full, ld_full = flow.inverse_and_log_det(u)
+        assert_close(z_only, z_full, atol=1e-6, rtol=1e-6)
+        u_only = flow.forward_only(z_only)
+        u_full, _ = flow.forward_and_log_det(z_only)
+        assert_close(u_only, u_full, atol=1e-6, rtol=1e-6)
 
-        G_h, (z_vmap, ld_vmap) = vmap(jacrev(single_enc, has_aux=True))(u)
+        def single_enc(ui):
+            zi = flow.inverse_only(ui)
+            return zi, zi
+
+        G_h, z_vmap = vmap(jacrev(single_enc, has_aux=True))(u)
+        _, ld_slogdet = torch.linalg.slogdet(G_h)
         assert G_h.shape == (6, d, d)
         assert z_vmap.shape == (6, d)
-        assert ld_vmap.shape == (6,)
+        assert_close(ld_slogdet, ld_full, atol=1e-4, rtol=1e-4)
 
         # 2. Verify riemannian_pcf_penalty & diagnostics match brute-force ambient Jacobian
         M = pullback_metric(dec, u, batch_size=6)
