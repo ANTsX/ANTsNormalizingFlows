@@ -856,13 +856,17 @@ def fit_multiview_copula_stage2(
     copula_update_every: int = 5,
     train_mask: Optional[torch.Tensor] = None,
     val_mask: Optional[torch.Tensor] = None,
+    geo_weight: float = 0.0,
+    geo_jac_weight: float = 0.0,
     device: Union[str, torch.device] = "auto",
     verbose: bool = True,
 ) -> Dict[str, object]:
-    """Jointly train V Stage-2 spline flows under the exact V-view Gaussian copula prior C_joint.
+    """Jointly train V Stage-2 flows (spline or diffeomorphic) under the exact V-view Gaussian copula prior C_joint.
 
     Maximizes the exact joint manifold log-likelihood on M_1 x ... x M_V regularized
-    by the exact zero-variance per-view ambient orthogonality penalty (-I_hat_{M_v}).
+    by the exact zero-variance per-view ambient orthogonality penalty (-I_hat_{M_v})
+    and optional L2/H1 geodesic kinetic energy (``geo_weight``, ``geo_jac_weight``)
+    for diffeomorphic flow views.
     At ``gamma = 0.0``, reduces identically to independent per-view Stage-2 iPCF.
     Supports partially paired cohorts via optional boolean ``train_mask`` / ``val_mask``
     of shape ``(N, V)`` (copula correlation C_joint is estimated on complete rows).
@@ -935,6 +939,14 @@ def fit_multiview_copula_stage2(
         z_b, ld_b = fl.inverse_and_log_det(u_b)
         return z_b, ld_b, torch.zeros_like(ld_b)
 
+    from ..flows.diffeomorphic import DiffeomorphicFlow
+    from .diffeomorphic import geodesic_energy
+
+    view_has_diffeo = [
+        any(isinstance(m, DiffeomorphicFlow) for m in fl.modules())
+        for fl in flows
+    ]
+
     for ep in range(1, epochs + 1):
         # M-step: refresh exact block-copula correlation C_joint on complete training pairs
         if gamma > 0.0 and ep >= copula_start_epoch and (ep == copula_start_epoch or ep % copula_update_every == 0):
@@ -961,11 +973,12 @@ def fit_multiview_copula_stage2(
             opt.zero_grad()
             mb = None if tr_mask_d is None else tr_mask_d.index_select(0, ix)
 
-            zs, lds, nis = [], [], []
+            zs, lds, nis, geos = [], [], [], []
             for v, fl in enumerate(flows):
+                u_bv = Utr[v].index_select(0, ix)
                 zv, ldv, niv = _per_view_ortho(
                     fl,
-                    Utr[v].index_select(0, ix),
+                    u_bv,
                     None if Ainv_tr[v] is None else Ainv_tr[v].index_select(0, ix),
                     ldM_tr[v].index_select(0, ix),
                     need_ortho=(w_a > 0.0),
@@ -973,21 +986,31 @@ def fit_multiview_copula_stage2(
                 zs.append(zv)
                 lds.append(ldv)
                 nis.append(niv)
+                if geo_weight > 0.0 and view_has_diffeo[v]:
+                    geos.append(
+                        geodesic_energy(
+                            fl, u_bv, direction="inverse", jacobian_weight=geo_jac_weight
+                        )
+                    )
+                else:
+                    geos.append(torch.zeros_like(ldv))
 
             lp_z = joint_gaussian_copula_log_prob(zs, C_t, C_inv=C_inv_t, logdet_C=logdet_C, mask=mb)
             if mb is None:
                 ld_sum = sum(lds[v] - 0.5 * ldM_tr[v].index_select(0, ix) for v in range(V))
                 ni_sum = sum(nis)
+                geo_sum = sum(geos)
                 denom = float(d_tot)
             else:
                 mf = mb.to(dtype=lp_z.dtype)
                 ld_sum = sum(mf[:, v] * (lds[v] - 0.5 * ldM_tr[v].index_select(0, ix)) for v in range(V))
                 ni_sum = sum(mf[:, v] * nis[v] for v in range(V))
+                geo_sum = sum(mf[:, v] * geos[v] for v in range(V))
                 obs_dims = sum(mf[:, v] * float(dims[v]) for v in range(V)).clamp_min(1.0)
                 denom = obs_dims
 
             lp_joint = lp_z + ld_sum
-            loss = ((-lp_joint + w_a * ni_sum) / denom).mean()
+            loss = ((-lp_joint + w_a * ni_sum + geo_weight * geo_sum) / denom).mean()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(params, 5.0)
             opt.step()

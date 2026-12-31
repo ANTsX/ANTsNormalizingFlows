@@ -10,6 +10,7 @@ from antsnormflows.distributions.base import DiagGaussian
 from antsnormflows.flows import MaskedAffineFlow
 from antsnormflows.nets import MLP
 from antsnormflows.utils import (
+    BijectiveDiffeomorphicFlow,
     BijectiveSplineFlow,
     factorize_pullback_metric,
     fit_block_copula_correlation,
@@ -226,6 +227,45 @@ class RiemannianPCFTest(unittest.TestCase):
         assert np.isfinite(res["val_joint_log_pM_per_dim"])
         assert res["val_neg_I_hat_per_dim"] >= -1e-5
         assert res["best_ep"] >= 3
+
+    def test_fit_multiview_copula_stage2_diffeomorphic_with_geo_energy_and_mask(self):
+        dims = [3, 4]
+        N_tr, N_va = 24, 10
+        flows = [
+            BijectiveDiffeomorphicFlow(
+                dim=d, num_blocks=2, hidden_dims=(16, 16), num_steps=2,
+                integrator="midpoint", activation="silu",
+            )
+            for d in dims
+        ]
+        base = torch.randn(N_tr, 3)
+        u_tr = [
+            base + 0.2 * torch.randn(N_tr, 3),
+            torch.cat([base, torch.randn(N_tr, 1)], dim=1) + 0.2 * torch.randn(N_tr, 4),
+        ]
+        base_va = torch.randn(N_va, 3)
+        u_va = [
+            base_va + 0.2 * torch.randn(N_va, 3),
+            torch.cat([base_va, torch.randn(N_va, 1)], dim=1) + 0.2 * torch.randn(N_va, 4),
+        ]
+        Ainv_tr = [torch.eye(d).unsqueeze(0).expand(N_tr, d, d).contiguous() for d in dims]
+        Ainv_va = [torch.eye(d).unsqueeze(0).expand(N_va, d, d).contiguous() for d in dims]
+        ldM_tr = [torch.zeros(N_tr) for _ in dims]
+        ldM_va = [torch.zeros(N_va) for _ in dims]
+        tr_mask = torch.ones(N_tr, 2, dtype=torch.bool)
+        tr_mask[-4:, 1] = False
+
+        res = fit_multiview_copula_stage2(
+            flows, u_tr, Ainv_tr, ldM_tr, u_va, Ainv_va, ldM_va,
+            alpha=2.0, gamma=0.9, epochs=6, batch_size=12, lr=1e-3,
+            warmup_epochs=2, copula_start_epoch=2, copula_update_every=2,
+            train_mask=tr_mask, geo_weight=1e-2, geo_jac_weight=0.1,
+            device="cpu", verbose=False,
+        )
+        assert res["C_joint"].shape == (7, 7)
+        assert np.isfinite(res["val_joint_log_pM_per_dim"])
+        assert res["val_neg_I_hat_per_dim"] >= -1e-5
+        assert res["best_ep"] >= 2
 
 
 if __name__ == "__main__":
